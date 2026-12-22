@@ -1,0 +1,29 @@
+# Python & Backend
+venv/
+.venv/
+.env
+.env.local
+**/__pycache__/
+*.py[cod]
+
+# Flutter & Frontend
+frontend_flutter/build/
+frontend_flutter/.dart_tool/
+frontend_flutter/.idea/
+frontend_flutter/.flutter-plugins
+frontend_flutter/.flutter-plugins-dependencies
+frontend_flutter/.packages
+frontend_flutter/*.iml
+frontend_flutter/android/local.properties
+frontend_flutter/android/.gradle/
+frontend_flutter/ios/Pods/
+frontend_flutter/windows/flutter/ephemeral/
+frontend_flutter/linux/flutter/ephemeral/
+frontend_flutter/macos/Flutter/ephemeral/
+
+# VS Code, Code Runner & Hệ điều hành
+.vscode/
+tempCodeRunnerFile.*
+*.log
+Thumbs.db
+.DS_Store
