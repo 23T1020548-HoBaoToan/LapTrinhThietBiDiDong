@@ -5,6 +5,7 @@ import '../models/task_model.dart';
 import '../services/api_config.dart';
 import '../services/auth_service.dart';
 import '../services/task_service.dart';
+import 'subject_timetable_view.dart';
 import 'task_form_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -20,6 +21,7 @@ class _HomeScreenState extends State {
   final TextEditingController _searchController = TextEditingController();
 
   int _currentIndex = 0;
+  int _subjectViewMode = 0; // 0 = Danh sách | 1 = Thời khóa biểu
 
   // Dữ liệu Công việc
   List _tasks = [];
@@ -64,6 +66,41 @@ class _HomeScreenState extends State {
     final day = d.day.toString().padLeft(2, '0');
     final month = d.month.toString().padLeft(2, '0');
     return '$day/$month/${d.year}';
+  }
+
+  DateTime? _parseIsoDate(dynamic value) {
+    if (value == null) return null;
+    final parts = value.toString().trim().split('T').first.split('-');
+    if (parts.length != 3) return null;
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return null;
+    return DateTime(y, m, d);
+  }
+
+  String _buildSubjectSummaryText(Map subject) {
+    final start = _parseIsoDate(subject['start_date']);
+    final end = _parseIsoDate(subject['end_date']);
+    final schedules = subject['schedules'];
+    final sessionCount = schedules is List ? schedules.length : 0;
+
+    final parts = [];
+    if (start != null && end != null) {
+      parts.add('${_formatDate(start)} – ${_formatDate(end)}');
+    } else if (start != null) {
+      parts.add('Từ ${_formatDate(start)}');
+    } else if (end != null) {
+      parts.add('Đến ${_formatDate(end)}');
+    }
+
+    if (sessionCount > 0) {
+      parts.add('$sessionCount buổi/tuần');
+    } else {
+      parts.add('Chưa thiết lập lịch học');
+    }
+
+    return parts.join(' · ');
   }
 
   Map _taskToMap(TaskModel task) {
@@ -308,42 +345,53 @@ class _HomeScreenState extends State {
 
   // --- Thao tác MÔN HỌC ---
 
-  _openAddSubjectDialog() async {
+  Future _openSubjectDialog({Map? subject}) async {
+    final isEdit = subject != null;
+    final subjectId = isEdit ? _toInt(subject['id']) : null;
+    if (isEdit && subjectId == null) return;
+
     final result = await showDialog(
       context: context,
-      builder: (_) => const _SubjectFormDialog(),
+      builder: (_) => _SubjectFormDialog(initialSubject: subject),
     );
 
     if (result is! Map) return;
     final name = result['subject_name']?.toString().trim() ?? '';
     if (name.isEmpty) return;
 
-    final rawCode = result['subject_code']?.toString().trim() ?? '';
-    await _createSubject(
-      subjectCode: rawCode.isEmpty ? null : rawCode,
-      subjectName: name,
-    );
+    await _saveSubject(subjectId: subjectId, payload: result);
   }
 
-  _createSubject({
-    String? subjectCode,
-    required String subjectName,
+  Future _saveSubject({
+    int? subjectId,
+    required Map payload,
   }) async {
+    final isEdit = subjectId != null;
     try {
       final token = await AuthService.getToken();
       final headers = {
         'Content-Type': 'application/json',
         if (token != null) 'Authorization': 'Bearer $token',
       };
+      final body = jsonEncode({
+        'subject_code': payload['subject_code'],
+        'subject_name': payload['subject_name'],
+        'start_date': payload['start_date'],
+        'end_date': payload['end_date'],
+        'schedules': payload['schedules'] ?? [],
+      });
 
-      final res = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/subjects/'),
-        headers: headers,
-        body: jsonEncode({
-          'subject_code': subjectCode,
-          'subject_name': subjectName,
-        }),
-      );
+      final res = await (isEdit
+          ? http.put(
+              Uri.parse('${ApiConfig.baseUrl}/subjects/$subjectId'),
+              headers: headers,
+              body: body,
+            )
+          : http.post(
+              Uri.parse('${ApiConfig.baseUrl}/subjects/'),
+              headers: headers,
+              body: body,
+            ));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -354,8 +402,10 @@ class _HomeScreenState extends State {
 
       if (res.statusCode == 200 || res.statusCode == 201) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Đã thêm môn học mới.'),
+          SnackBar(
+            content: Text(
+              isEdit ? 'Đã cập nhật môn học.' : 'Đã thêm môn học mới.',
+            ),
             backgroundColor: Colors.green,
           ),
         );
@@ -363,7 +413,12 @@ class _HomeScreenState extends State {
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(_extractError(res, 'Thêm môn học thất bại')),
+            content: Text(
+              _extractError(
+                res,
+                isEdit ? 'Cập nhật môn học thất bại' : 'Thêm môn học thất bại',
+              ),
+            ),
             backgroundColor: Colors.redAccent,
           ),
         );
@@ -806,57 +861,146 @@ class _HomeScreenState extends State {
       );
     }
 
-    return RefreshIndicator(
-      onRefresh: () async {
-        await _loadSubjects(showLoading: false);
-      },
-      child: ListView.separated(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
-        itemCount: _subjects.length,
-        separatorBuilder: (context, index) => const SizedBox(height: 8),
-        itemBuilder: (context, index) {
-          final rawSubject = _subjects[index];
-          if (rawSubject is! Map) return const SizedBox.shrink();
-          final subject = rawSubject;
-          final code = subject['subject_code']?.toString().trim() ?? '';
-          final name = subject['subject_name']?.toString().trim() ?? 'Không tên';
-
-          return Card(
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: BorderSide(color: Colors.grey.shade300),
-            ),
-            child: ListTile(
-              leading: CircleAvatar(
-                backgroundColor: Colors.blue.shade50,
-                child: const Icon(Icons.book_outlined, color: Colors.blue),
-              ),
-              title: Text(
-                name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              subtitle: code.isNotEmpty
-                  ? Text(
-                      'Mã học phần: $code',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    )
-                  : null,
-              trailing: IconButton(
-                tooltip: 'Xóa môn học',
-                icon: const Icon(
-                  Icons.delete_outline,
-                  color: Colors.redAccent,
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: SizedBox(
+            width: double.infinity,
+            child: SegmentedButton(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: 0,
+                  label: Text(
+                    'Danh sách',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  icon: Icon(Icons.list_alt_outlined, size: 18),
                 ),
-                onPressed: () => _confirmDeleteSubject(subject),
-              ),
+                ButtonSegment(
+                  value: 1,
+                  label: Text(
+                    'Thời khóa biểu',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  icon: Icon(Icons.calendar_month_outlined, size: 18),
+                ),
+              ],
+              selected: {_subjectViewMode},
+              onSelectionChanged: (selection) {
+                if (selection.isEmpty) return;
+                setState(() => _subjectViewMode = selection.first);
+              },
             ),
-          );
-        },
-      ),
+          ),
+        ),
+        Expanded(
+          child: _subjectViewMode == 1
+              ? SubjectTimetableView(
+                  subjects: _subjects,
+                  onTapSubject: (subject) =>
+                      _openSubjectDialog(subject: subject),
+                )
+              : RefreshIndicator(
+                  onRefresh: () async {
+                    await _loadSubjects(showLoading: false);
+                  },
+                  child: ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+                    itemCount: _subjects.length,
+                    separatorBuilder: (context, index) =>
+                        const SizedBox(height: 8),
+                    itemBuilder: (context, index) {
+                      final rawSubject = _subjects[index];
+                      if (rawSubject is! Map) return const SizedBox.shrink();
+                      final subject = rawSubject;
+                      final code =
+                          subject['subject_code']?.toString().trim() ?? '';
+                      final name =
+                          subject['subject_name']?.toString().trim() ??
+                              'Không tên';
+                      final schedules = subject['schedules'];
+                      final sessionCount =
+                          schedules is List ? schedules.length : 0;
+                      final summaryText = _buildSubjectSummaryText(subject);
+
+                      return Card(
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: BorderSide(color: Colors.grey.shade300),
+                        ),
+                        child: ListTile(
+                          onTap: () => _openSubjectDialog(subject: subject),
+                          leading: CircleAvatar(
+                            backgroundColor: Colors.blue.shade50,
+                            child: const Icon(
+                              Icons.book_outlined,
+                              color: Colors.blue,
+                            ),
+                          ),
+                          title: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (code.isNotEmpty)
+                                Text(
+                                  'Mã học phần: $code',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              const SizedBox(height: 2),
+                              Text(
+                                summaryText,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: sessionCount > 0
+                                      ? Colors.blueGrey.shade700
+                                      : Colors.orange.shade800,
+                                ),
+                              ),
+                            ],
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: 'Chỉnh sửa môn học',
+                                icon: const Icon(
+                                  Icons.edit_outlined,
+                                  color: Colors.blue,
+                                ),
+                                onPressed: () =>
+                                    _openSubjectDialog(subject: subject),
+                              ),
+                              IconButton(
+                                tooltip: 'Xóa môn học',
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  color: Colors.redAccent,
+                                ),
+                                onPressed: () =>
+                                    _confirmDeleteSubject(subject),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+        ),
+      ],
     );
   }
 
@@ -891,7 +1035,7 @@ class _HomeScreenState extends State {
               child: const Icon(Icons.add),
             )
           : FloatingActionButton.extended(
-              onPressed: _openAddSubjectDialog,
+              onPressed: () => _openSubjectDialog(),
               icon: const Icon(Icons.add),
               label: const Text('Thêm môn học'),
             ),
@@ -918,16 +1062,63 @@ class _HomeScreenState extends State {
 }
 
 class _SubjectFormDialog extends StatefulWidget {
-  const _SubjectFormDialog();
+  final Map? initialSubject;
+
+  const _SubjectFormDialog({this.initialSubject});
 
   @override
   State createState() => _SubjectFormDialogState();
 }
 
 class _SubjectFormDialogState extends State {
+  static const _dayLabels = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+
   final _formKey = GlobalKey();
-  final TextEditingController _codeController = TextEditingController();
-  final TextEditingController _nameController = TextEditingController();
+  late final TextEditingController _codeController;
+  late final TextEditingController _nameController;
+  DateTime? _startDate;
+  DateTime? _endDate;
+  final List _sessions = [];
+  String? _dateError;
+
+  Map? get _initialSubject {
+    final currentWidget = widget;
+    if (currentWidget is _SubjectFormDialog) {
+      return currentWidget.initialSubject;
+    }
+    return null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final s = _initialSubject;
+    _codeController = TextEditingController(
+      text: s?['subject_code']?.toString() ?? '',
+    );
+    _nameController = TextEditingController(
+      text: s?['subject_name']?.toString() ?? '',
+    );
+    _startDate = _parseIsoDate(s?['start_date']);
+    _endDate = _parseIsoDate(s?['end_date']);
+
+    final rawSchedules = s?['schedules'];
+    if (rawSchedules is List) {
+      for (final item in rawSchedules) {
+        if (item is Map) {
+          final rawDay = item['day_of_week'];
+          final day = rawDay is int ? rawDay : (int.tryParse('$rawDay') ?? 1);
+          _sessions.add({
+            'day_of_week': day,
+            'start_time': _normalizeTime(item['start_time']?.toString() ?? ''),
+            'end_time': _normalizeTime(item['end_time']?.toString() ?? ''),
+            'room': item['room']?.toString().trim() ?? '',
+          });
+        }
+      }
+      _sessions.sort(_compareSessions);
+    }
+  }
 
   @override
   void dispose() {
@@ -936,54 +1127,434 @@ class _SubjectFormDialogState extends State {
     super.dispose();
   }
 
+  int _compareSessions(dynamic a, dynamic b) {
+    if (a is! Map || b is! Map) return 0;
+    final rawDa = a['day_of_week'];
+    final rawDb = b['day_of_week'];
+    final da = rawDa is int ? rawDa : (int.tryParse('$rawDa') ?? 1);
+    final db = rawDb is int ? rawDb : (int.tryParse('$rawDb') ?? 1);
+    if (da != db) return da.compareTo(db);
+    final ta = a['start_time']?.toString() ?? '';
+    final tb = b['start_time']?.toString() ?? '';
+    return ta.compareTo(tb);
+  }
+
+  DateTime? _parseIsoDate(dynamic value) {
+    if (value == null) return null;
+    final parts = value.toString().trim().split('T').first.split('-');
+    if (parts.length != 3) return null;
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return null;
+    return DateTime(y, m, d);
+  }
+
+  String _normalizeTime(String raw) {
+    final parts = raw.trim().split(':');
+    if (parts.length < 2) return '07:00:00';
+    final hh = parts[0].padLeft(2, '0');
+    final mm = parts[1].padLeft(2, '0');
+    return '$hh:$mm:00';
+  }
+
+  String _shortTime(String hhmmss) {
+    return hhmmss.length >= 5 ? hhmmss.substring(0, 5) : hhmmss;
+  }
+
+  String _formatApiTime(TimeOfDay t) {
+    final hh = t.hour.toString().padLeft(2, '0');
+    final mm = t.minute.toString().padLeft(2, '0');
+    return '$hh:$mm:00';
+  }
+
+  String _formatDisplayTime(TimeOfDay t) {
+    final hh = t.hour.toString().padLeft(2, '0');
+    final mm = t.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  String? _formatIsoDate(DateTime? d) {
+    if (d == null) return null;
+    final mm = d.month.toString().padLeft(2, '0');
+    final dd = d.day.toString().padLeft(2, '0');
+    return '${d.year}-$mm-$dd';
+  }
+
+  String _formatVnDate(DateTime? d) {
+    if (d == null) return 'Chưa chọn';
+    final dd = d.day.toString().padLeft(2, '0');
+    final mm = d.month.toString().padLeft(2, '0');
+    return '$dd/$mm/${d.year}';
+  }
+
+  Future _pickDate({required bool isStart}) async {
+    final now = DateTime.now();
+    final current = isStart ? _startDate : _endDate;
+    final other = isStart ? _endDate : _startDate;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: current ?? other ?? now,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+    );
+    if (picked == null || !mounted) return;
+    final normalized = DateTime(picked.year, picked.month, picked.day);
+    setState(() {
+      if (isStart) {
+        _startDate = normalized;
+      } else {
+        _endDate = normalized;
+      }
+      _dateError = null;
+    });
+  }
+
+  Widget _buildDateField({
+    required String label,
+    required DateTime? value,
+    required VoidCallback onPick,
+    required VoidCallback onClear,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onPick,
+      child: InputDecorator(
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 10,
+          ),
+          prefixIcon: const Icon(Icons.event_outlined, size: 18),
+          suffixIcon: value != null
+              ? IconButton(
+                  tooltip: 'Xóa ngày',
+                  icon: const Icon(Icons.clear, size: 18),
+                  onPressed: onClear,
+                )
+              : null,
+        ),
+        child: Text(
+          _formatVnDate(value),
+          style: TextStyle(
+            color: value != null ? Colors.black87 : Colors.grey.shade600,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future _addSession() async {
+    int day = 1;
+    TimeOfDay start = const TimeOfDay(hour: 7, minute: 30);
+    TimeOfDay end = const TimeOfDay(hour: 9, minute: 10);
+    String room = '';
+    String? errorText;
+
+    final result = await showDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setLocalState) => AlertDialog(
+          title: const Text('Thêm buổi học'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DropdownButtonFormField(
+                  initialValue: day,
+                  decoration: const InputDecoration(
+                    labelText: 'Thứ trong tuần',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: List.generate(
+                    7,
+                    (i) => DropdownMenuItem(
+                      value: i + 1,
+                      child: Text(i == 6 ? 'Chủ nhật' : 'Thứ ${i + 2}'),
+                    ),
+                  ),
+                  onChanged: (value) {
+                    if (value != null) {
+                      setLocalState(() => day = value);
+                    }
+                  },
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () async {
+                          final picked = await showTimePicker(
+                            context: dialogContext,
+                            initialTime: start,
+                            builder: (ctx, child) => MediaQuery(
+                              data: MediaQuery.of(ctx).copyWith(
+                                alwaysUse24HourFormat: true,
+                              ),
+                              child: child ?? const SizedBox.shrink(),
+                            ),
+                          );
+                          if (picked != null && dialogContext.mounted) {
+                            setLocalState(() {
+                              start = picked;
+                              errorText = null;
+                            });
+                          }
+                        },
+                        child: Text('Từ ${_formatDisplayTime(start)}'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () async {
+                          final picked = await showTimePicker(
+                            context: dialogContext,
+                            initialTime: end,
+                            builder: (ctx, child) => MediaQuery(
+                              data: MediaQuery.of(ctx).copyWith(
+                                alwaysUse24HourFormat: true,
+                              ),
+                              child: child ?? const SizedBox.shrink(),
+                            ),
+                          );
+                          if (picked != null && dialogContext.mounted) {
+                            setLocalState(() {
+                              end = picked;
+                              errorText = null;
+                            });
+                          }
+                        },
+                        child: Text('Đến ${_formatDisplayTime(end)}'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  maxLength: 50,
+                  decoration: const InputDecoration(
+                    labelText: 'Phòng học (tùy chọn)',
+                    hintText: 'VD: E203',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (value) => room = value,
+                ),
+                if (errorText != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    errorText!,
+                    style: const TextStyle(
+                      color: Colors.redAccent,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Hủy'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final startMinutes = start.hour * 60 + start.minute;
+                final endMinutes = end.hour * 60 + end.minute;
+                if (endMinutes <= startMinutes) {
+                  setLocalState(() {
+                    errorText = 'Giờ kết thúc phải lớn hơn giờ bắt đầu';
+                  });
+                  return;
+                }
+                final trimmedRoom = room.trim();
+                Navigator.pop(dialogContext, {
+                  'day_of_week': day,
+                  'start_time': _formatApiTime(start),
+                  'end_time': _formatApiTime(end),
+                  'room': trimmedRoom.isEmpty ? null : trimmedRoom,
+                });
+              },
+              child: const Text('Thêm'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (result is! Map || !mounted) return;
+    setState(() {
+      _sessions.add(result);
+      _sessions.sort(_compareSessions);
+    });
+  }
+
   void _submit() {
     final formState = _formKey.currentState;
     if (formState is! FormState || !formState.validate()) return;
+    if (_startDate != null &&
+        _endDate != null &&
+        _endDate!.isBefore(_startDate!)) {
+      setState(() {
+        _dateError = 'Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu';
+      });
+      return;
+    }
+
     final code = _codeController.text.trim();
+    final normalizedSchedules = [];
+    for (final item in _sessions) {
+      if (item is! Map) continue;
+      final room = item['room']?.toString().trim() ?? '';
+      normalizedSchedules.add({
+        'day_of_week': item['day_of_week'],
+        'start_time': item['start_time'],
+        'end_time': item['end_time'],
+        'room': room.isEmpty ? null : room,
+      });
+    }
+
     Navigator.pop(context, {
       'subject_code': code.isEmpty ? null : code,
       'subject_name': _nameController.text.trim(),
+      'start_date': _formatIsoDate(_startDate),
+      'end_date': _formatIsoDate(_endDate),
+      'schedules': normalizedSchedules,
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final isEdit = _initialSubject != null;
+
     return AlertDialog(
-      title: const Text('Thêm môn học mới'),
-      content: SingleChildScrollView(
-        child: Form(
-          key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: _codeController,
-                autofocus: true,
-                textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(
-                  labelText: 'Mã học phần (tùy chọn)',
-                  hintText: 'VD: TIN4012',
-                  border: OutlineInputBorder(),
+      title: Text(isEdit ? 'Chỉnh sửa môn học' : 'Thêm môn học mới'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextFormField(
+                  controller: _codeController,
+                  autofocus: !isEdit,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                    labelText: 'Mã học phần (tùy chọn)',
+                    hintText: 'VD: TIN4012',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) {
+                    if (value != null && value.trim().length > 20) {
+                      return 'Mã học phần tối đa 20 ký tự';
+                    }
+                    return null;
+                  },
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _nameController,
-                textInputAction: TextInputAction.done,
-                onFieldSubmitted: (_) => _submit(),
-                decoration: const InputDecoration(
-                  labelText: 'Tên môn học *',
-                  hintText: 'VD: Lập trình thiết bị di động',
-                  border: OutlineInputBorder(),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _nameController,
+                  textInputAction: TextInputAction.done,
+                  decoration: const InputDecoration(
+                    labelText: 'Tên môn học *',
+                    hintText: 'VD: Lập trình thiết bị di động',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Vui lòng nhập tên môn học';
+                    }
+                    if (value.trim().length > 100) {
+                      return 'Tên môn học tối đa 100 ký tự';
+                    }
+                    return null;
+                  },
                 ),
-                validator: (value) {
-                  if (value == null || value.trim().isEmpty) {
-                    return 'Vui lòng nhập tên môn học';
-                  }
-                  return null;
-                },
-              ),
-            ],
+                const SizedBox(height: 12),
+                _buildDateField(
+                  label: 'Ngày bắt đầu học (tùy chọn)',
+                  value: _startDate,
+                  onPick: () => _pickDate(isStart: true),
+                  onClear: () => setState(() {
+                    _startDate = null;
+                    _dateError = null;
+                  }),
+                ),
+                const SizedBox(height: 12),
+                _buildDateField(
+                  label: 'Ngày kết thúc học (tùy chọn)',
+                  value: _endDate,
+                  onPick: () => _pickDate(isStart: false),
+                  onClear: () => setState(() {
+                    _endDate = null;
+                    _dateError = null;
+                  }),
+                ),
+                if (_dateError != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    _dateError!,
+                    style: const TextStyle(
+                      color: Colors.redAccent,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Lịch học hằng tuần',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => _addSession(),
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('Thêm buổi'),
+                    ),
+                  ],
+                ),
+                if (_sessions.isEmpty)
+                  const Text(
+                    'Chưa có buổi học nào.',
+                    style: TextStyle(color: Colors.grey, fontSize: 12),
+                  )
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: List.generate(_sessions.length, (i) {
+                      final raw = _sessions[i];
+                      if (raw is! Map) return const SizedBox.shrink();
+                      final rawDay = raw['day_of_week'];
+                      final dayVal =
+                          rawDay is int ? rawDay : (int.tryParse('$rawDay') ?? 1);
+                      final dIdx = (dayVal - 1).clamp(0, 6);
+                      final st = _shortTime(raw['start_time']?.toString() ?? '');
+                      final et = _shortTime(raw['end_time']?.toString() ?? '');
+                      final room = raw['room']?.toString().trim() ?? '';
+                      final label =
+                          '${_dayLabels[dIdx]} $st-$et${room.isNotEmpty ? ' ($room)' : ''}';
+                      return InputChip(
+                        label: Text(
+                          label,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        onDeleted: () => setState(() => _sessions.removeAt(i)),
+                      );
+                    }),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -994,7 +1565,7 @@ class _SubjectFormDialogState extends State {
         ),
         ElevatedButton(
           onPressed: _submit,
-          child: const Text('Thêm'),
+          child: Text(isEdit ? 'Lưu' : 'Thêm'),
         ),
       ],
     );
