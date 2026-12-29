@@ -37,3 +37,18 @@ CREATE TABLE IF NOT EXISTS public.tasks (
     CONSTRAINT tasks_subject_id_fkey FOREIGN KEY (subject_id)
         REFERENCES public.subjects(id) ON DELETE SET NULL
 );
+CREATE TABLE IF NOT EXISTS public.password_reset_codes (
+    id SERIAL NOT NULL,
+    user_id integer NOT NULL,
+    code_hash text NOT NULL,
+    expires_at timestamp without time zone NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    is_used boolean DEFAULT false NOT NULL,
+    created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT password_reset_codes_pkey PRIMARY KEY (id),
+    CONSTRAINT password_reset_codes_user_id_fkey FOREIGN KEY (user_id)
+        REFERENCES public.users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_reset_codes_user_id
+    ON public.password_reset_codes (user_id);

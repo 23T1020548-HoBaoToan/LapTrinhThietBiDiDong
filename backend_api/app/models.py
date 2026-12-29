@@ -29,3 +29,13 @@ class Task(Base):
     is_pinned = Column(Boolean, default=False)
     due_date = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
+
+class PasswordResetCode(Base):
+    __tablename__ = "password_reset_codes"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    code_hash = Column(Text, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    is_used = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, server_default=func.now())
