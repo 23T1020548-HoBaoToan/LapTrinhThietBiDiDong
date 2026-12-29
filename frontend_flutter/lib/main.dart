@@ -4,7 +4,6 @@ import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/register_screen.dart';
-import 'screens/subject_screen.dart'; // MỚI
 import 'services/auth_service.dart';
 
 void main() async {
@@ -82,12 +81,8 @@ class MyApp extends StatelessWidget {
         if (initialRoute == '/subjects') {
           return [
             MaterialPageRoute(
-              settings: const RouteSettings(name: '/home'),
-              builder: (_) => const HomeScreen(),
-            ),
-            MaterialPageRoute(
               settings: const RouteSettings(name: '/subjects'),
-              builder: (_) => const SubjectScreen(),
+              builder: (_) => const HomeScreen(initialTab: 1),
             ),
           ];
         }
@@ -130,7 +125,7 @@ class MyApp extends StatelessWidget {
           case '/subjects':
             return MaterialPageRoute(
               settings: settings,
-              builder: (_) => const SubjectScreen(),
+              builder: (_) => const HomeScreen(initialTab: 1),
             );
           default:
             return MaterialPageRoute(
