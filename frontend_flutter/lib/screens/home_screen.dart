@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../models/task_model.dart';
@@ -25,6 +27,7 @@ class _HomeScreenState extends State {
 
   // Dữ liệu Công việc
   List _tasks = [];
+  List _allTasks = [];
   bool _isLoadingTasks = true;
   String? _selectedStatus; // null = Tất cả | 'todo' | 'doing' | 'done'
 
@@ -210,17 +213,39 @@ class _HomeScreenState extends State {
     }
   }
 
+  Future<void> _loadAllTasksForTimetable() async {
+    try {
+      final allData = await TaskService.getTasks();
+      if (!mounted) return;
+      setState(() => _allTasks = allData);
+    } catch (e) {
+      if (e.toString().contains('UNAUTHORIZED')) {
+        await _handleUnauthorized();
+      }
+    }
+  }
+
   _loadTasks({bool showLoading = true}) async {
     if (showLoading && mounted) {
       setState(() => _isLoadingTasks = true);
     }
     try {
+      final isUnfiltered =
+          _selectedStatus == null && _searchController.text.trim().isEmpty;
       final data = await TaskService.getTasks(
         status: _selectedStatus,
         keyword: _searchController.text,
       );
       if (!mounted) return;
-      setState(() => _tasks = data);
+      setState(() {
+        _tasks = data;
+        if (isUnfiltered) {
+          _allTasks = data;
+        }
+      });
+      if (!isUnfiltered && !showLoading) {
+        await _loadAllTasksForTimetable();
+      }
     } catch (e) {
       if (e.toString().contains('UNAUTHORIZED')) {
         await _handleUnauthorized();
@@ -836,7 +861,11 @@ class _HomeScreenState extends State {
       );
     }
 
-    if (_subjects.isEmpty) {
+    final hasDatedTasks = _allTasks.any(
+      (t) => t is TaskModel && t.dueDate != null,
+    );
+
+    if (_subjects.isEmpty && !hasDatedTasks) {
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(24),
@@ -901,10 +930,24 @@ class _HomeScreenState extends State {
           child: _subjectViewMode == 1
               ? SubjectTimetableView(
                   subjects: _subjects,
+                  tasks: _allTasks,
+                  subjectNames: _subjectNames,
                   onTapSubject: (subject) =>
                       _openSubjectDialog(subject: subject),
+                  onTapTask: (task) => _openTaskForm(task: task),
                 )
-              : RefreshIndicator(
+              : _subjects.isEmpty
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text(
+                          'Chưa có môn học nào.\nChuyển sang "Thời khóa biểu" để xem công việc đến hạn.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.grey),
+                        ),
+                      ),
+                    )
+                  : RefreshIndicator(
                   onRefresh: () async {
                     await _loadSubjects(showLoading: false);
                   },
@@ -1004,9 +1047,27 @@ class _HomeScreenState extends State {
     );
   }
 
+
+  int _countPendingTasksForToday() {
+    final now = DateTime.now();
+    int count = 0;
+    for (final raw in _allTasks) {
+      if (raw is! TaskModel) continue;
+      if (raw.status.toLowerCase() == 'done' || raw.dueDate == null) continue;
+      final local = raw.dueDate!.toLocal();
+      if (local.year == now.year &&
+          local.month == now.month &&
+          local.day == now.day) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   @override
   Widget build(BuildContext context) {
     final isTasksTab = _currentIndex == 0;
+    final todayPendingCount = _countPendingTasksForToday();
 
     return Scaffold(
       appBar: AppBar(
@@ -1044,15 +1105,23 @@ class _HomeScreenState extends State {
         onDestinationSelected: (index) {
           setState(() => _currentIndex = index);
         },
-        destinations: const [
-          NavigationDestination(
+        destinations: [
+          const NavigationDestination(
             icon: Icon(Icons.checklist_outlined),
             selectedIcon: Icon(Icons.checklist),
             label: 'Công việc',
           ),
           NavigationDestination(
-            icon: Icon(Icons.menu_book_outlined),
-            selectedIcon: Icon(Icons.menu_book),
+            icon: Badge.count(
+              count: todayPendingCount,
+              isLabelVisible: todayPendingCount > 0,
+              child: const Icon(Icons.menu_book_outlined),
+            ),
+            selectedIcon: Badge.count(
+              count: todayPendingCount,
+              isLabelVisible: todayPendingCount > 0,
+              child: const Icon(Icons.menu_book),
+            ),
             label: 'Môn học',
           ),
         ],
@@ -1288,15 +1357,9 @@ class _SubjectFormDialogState extends State {
                     Expanded(
                       child: OutlinedButton(
                         onPressed: () async {
-                          final picked = await showTimePicker(
+                          final picked = await showDialog<TimeOfDay>(
                             context: dialogContext,
-                            initialTime: start,
-                            builder: (ctx, child) => MediaQuery(
-                              data: MediaQuery.of(ctx).copyWith(
-                                alwaysUse24HourFormat: true,
-                              ),
-                              child: child ?? const SizedBox.shrink(),
-                            ),
+                            builder: (_) => _WheelTimePickerDialog(initialTime: start),
                           );
                           if (picked != null && dialogContext.mounted) {
                             setLocalState(() {
@@ -1312,15 +1375,9 @@ class _SubjectFormDialogState extends State {
                     Expanded(
                       child: OutlinedButton(
                         onPressed: () async {
-                          final picked = await showTimePicker(
+                          final picked = await showDialog<TimeOfDay>(
                             context: dialogContext,
-                            initialTime: end,
-                            builder: (ctx, child) => MediaQuery(
-                              data: MediaQuery.of(ctx).copyWith(
-                                alwaysUse24HourFormat: true,
-                              ),
-                              child: child ?? const SizedBox.shrink(),
-                            ),
+                            builder: (_) => _WheelTimePickerDialog(initialTime: end),
                           );
                           if (picked != null && dialogContext.mounted) {
                             setLocalState(() {
@@ -1566,6 +1623,144 @@ class _SubjectFormDialogState extends State {
         ElevatedButton(
           onPressed: _submit,
           child: Text(isEdit ? 'Lưu' : 'Thêm'),
+        ),
+      ],
+    );
+  }
+}
+class _WheelTimePickerDialog extends StatefulWidget {
+  final TimeOfDay initialTime;
+
+  const _WheelTimePickerDialog({required this.initialTime});
+
+  @override
+  State<_WheelTimePickerDialog> createState() => _WheelTimePickerDialogState();
+}
+
+class _WheelTimePickerDialogState extends State<_WheelTimePickerDialog> {
+  late int _selectedHour;
+  late int _selectedMinute;
+  late final FixedExtentScrollController _hourController;
+  late final FixedExtentScrollController _minuteController;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedHour = widget.initialTime.hour;
+    _selectedMinute = widget.initialTime.minute;
+    _hourController = FixedExtentScrollController(initialItem: _selectedHour);
+    _minuteController =
+        FixedExtentScrollController(initialItem: _selectedMinute);
+  }
+
+  @override
+  void dispose() {
+    _hourController.dispose();
+    _minuteController.dispose();
+    super.dispose();
+  }
+
+  Widget _buildWheel({
+    required FixedExtentScrollController controller,
+    required int count,
+    required ValueChanged<int> onChanged,
+  }) {
+    return SizedBox(
+      width: 68,
+      child: CupertinoPicker(
+        scrollController: controller,
+        itemExtent: 40,
+        looping: true,
+        diameterRatio: 1.2,
+        squeeze: 1.15,
+        selectionOverlay: const SizedBox.shrink(),
+        onSelectedItemChanged: (index) => onChanged(index % count),
+        children: List.generate(
+          count,
+          (i) => Center(
+            child: Text(
+              i.toString().padLeft(2, '0'),
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w500,
+                color: Colors.black87,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Select time'),
+      content: SizedBox(
+        width: 220,
+        height: 210,
+        child: ScrollConfiguration(
+          behavior: const MaterialScrollBehavior().copyWith(
+            dragDevices: {
+              PointerDeviceKind.touch,
+              PointerDeviceKind.mouse,
+              PointerDeviceKind.trackpad,
+            },
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              IgnorePointer(
+                child: Container(
+                  height: 40,
+                  margin: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _buildWheel(
+                    controller: _hourController,
+                    count: 24,
+                    onChanged: (value) => _selectedHour = value,
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(
+                      ':',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.black87,
+                      ),
+                    ),
+                  ),
+                  _buildWheel(
+                    controller: _minuteController,
+                    count: 60,
+                    onChanged: (value) => _selectedMinute = value,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(
+            context,
+            TimeOfDay(hour: _selectedHour, minute: _selectedMinute),
+          ),
+          child: const Text('OK'),
         ),
       ],
     );

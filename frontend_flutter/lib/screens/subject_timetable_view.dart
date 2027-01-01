@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../models/task_model.dart';
 
 class _TimetableEntry {
   final Map subject;
@@ -24,12 +25,18 @@ class _TimetableEntry {
 
 class SubjectTimetableView extends StatefulWidget {
   final List subjects;
+  final List tasks;
+  final Map subjectNames;
   final Function(Map)? onTapSubject;
+  final Function(TaskModel)? onTapTask;
 
   const SubjectTimetableView({
     super.key,
     required this.subjects,
+    this.tasks = const [],
+    this.subjectNames = const {},
     this.onTapSubject,
+    this.onTapTask,
   });
 
   @override
@@ -107,6 +114,41 @@ class _SubjectTimetableViewState extends State {
     return (int.tryParse(parts[0]) ?? 0) * 60 + (int.tryParse(parts[1]) ?? 0);
   }
 
+  int _priorityRank(String priority) {
+    switch (priority.toLowerCase()) {
+      case 'high':
+        return 0;
+      case 'medium':
+        return 1;
+      case 'low':
+        return 2;
+      default:
+        return 3;
+    }
+  }
+
+  Color _priorityColor(String priority) {
+    switch (priority.toLowerCase()) {
+      case 'high':
+        return Colors.redAccent;
+      case 'low':
+        return Colors.green;
+      default:
+        return Colors.orange;
+    }
+  }
+
+  String _statusLabel(String status) {
+    switch (status.toLowerCase()) {
+      case 'doing':
+        return 'Đang làm';
+      case 'done':
+        return 'Đã xong';
+      default:
+        return 'Cần làm';
+    }
+  }
+
   List _entriesForDate(DateTime date) {
     final target = _dateOnly(date);
     final subjects = _cfg?.subjects ?? [];
@@ -165,6 +207,38 @@ class _SubjectTimetableViewState extends State {
     return result;
   }
 
+  List _tasksForDate(DateTime date) {
+    final target = _dateOnly(date);
+    final tasks = _cfg?.tasks ?? [];
+    final result = [];
+
+    for (final rawTask in tasks) {
+      if (rawTask is! TaskModel) continue;
+      final due = rawTask.dueDate;
+      if (due == null) continue;
+      final dueDay = _dateOnly(due.toLocal());
+      if (!_sameDay(dueDay, target)) continue;
+      result.add(rawTask);
+    }
+
+    // Việc chưa hoàn thành lên trước, sau đó theo độ ưu tiên (high -> medium -> low)
+    result.sort((a, b) {
+      final ta = a as TaskModel;
+      final tb = b as TaskModel;
+      final aDone = ta.status.toLowerCase() == 'done' ? 1 : 0;
+      final bDone = tb.status.toLowerCase() == 'done' ? 1 : 0;
+      if (aDone != bDone) return aDone.compareTo(bDone);
+
+      final pCmp =
+          _priorityRank(ta.priority).compareTo(_priorityRank(tb.priority));
+      if (pCmp != 0) return pCmp;
+
+      return ta.title.toLowerCase().compareTo(tb.title.toLowerCase());
+    });
+
+    return result;
+  }
+
   Future _pickDate() async {
     final picked = await showDatePicker(
       context: context,
@@ -188,6 +262,24 @@ class _SubjectTimetableViewState extends State {
     });
   }
 
+  Widget _buildLegendItem(Color color, String label) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+        ),
+      ],
+    );
+  }
+
   Widget _buildControls() {
     final start = _weekStart(_selectedDate);
     final end = DateTime(start.year, start.month, start.day + 6);
@@ -196,7 +288,7 @@ class _SubjectTimetableViewState extends State {
         : '${_fmtDayMonth(start)} – ${_fmtDate(end)}';
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
       child: Column(
         children: [
           Row(
@@ -286,6 +378,16 @@ class _SubjectTimetableViewState extends State {
               ),
             ],
           ),
+          const SizedBox(height: 2),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 14,
+            children: [
+              _buildLegendItem(Colors.blue, 'Lịch học'),
+              _buildLegendItem(Colors.deepOrange, 'Công việc cần làm'),
+              _buildLegendItem(Colors.grey, 'Đã xong'),
+            ],
+          ),
         ],
       ),
     );
@@ -362,10 +464,99 @@ class _SubjectTimetableViewState extends State {
     );
   }
 
+  Widget _buildTaskTile(TaskModel task, {bool compact = false}) {
+    final onTapTask = _cfg?.onTapTask;
+    final isDone = task.status.toLowerCase() == 'done';
+    final accent = isDone ? Colors.grey : _priorityColor(task.priority);
+    final subjectLabel = task.subjectId != null
+        ? (_cfg?.subjectNames[task.subjectId]?.toString() ?? '')
+        : '';
+    final descOneLine = (task.description ?? '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+
+    final subtitleParts = [
+      if (subjectLabel.isNotEmpty) subjectLabel else 'Công việc cá nhân',
+      _statusLabel(task.status),
+      if (!compact && descOneLine.isNotEmpty) descOneLine,
+    ];
+
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.symmetric(vertical: compact ? 3 : 5),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: isDone
+              ? Colors.grey.shade300
+              : accent.withValues(alpha: 0.45),
+        ),
+      ),
+      child: ListTile(
+        dense: compact,
+        onTap: onTapTask != null ? () => onTapTask(task) : null,
+        leading: Container(
+          padding: EdgeInsets.all(compact ? 6 : 8),
+          decoration: BoxDecoration(
+            color: accent.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(
+            isDone ? Icons.check_circle_outline : Icons.assignment_outlined,
+            color: accent,
+            size: compact ? 18 : 22,
+          ),
+        ),
+        title: Text(
+          task.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontWeight: FontWeight.w600,
+            decoration: isDone ? TextDecoration.lineThrough : null,
+            color: isDone ? Colors.grey.shade600 : Colors.black87,
+          ),
+        ),
+        subtitle: Text(
+          subtitleParts.join(' · '),
+          maxLines: compact ? 1 : 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: onTapTask != null
+            ? const Icon(Icons.chevron_right, size: 18, color: Colors.grey)
+            : null,
+      ),
+    );
+  }
+
+  Widget _buildSectionHeader(IconData icon, String title, Color color) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, bottom: 4),
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 6),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildDayView() {
     final start = _weekStart(_selectedDate);
     final today = _dateOnly(DateTime.now());
     final entries = _entriesForDate(_selectedDate);
+    final dayTasks = _tasksForDate(_selectedDate);
+    final pendingCount = dayTasks
+        .where((t) => t is TaskModel && t.status.toLowerCase() != 'done')
+        .length;
 
     return Column(
       children: [
@@ -377,6 +568,11 @@ class _SubjectTimetableViewState extends State {
               final isSelected = _sameDay(d, _selectedDate);
               final isToday = _sameDay(d, today);
               final hasClass = _entriesForDate(d).isNotEmpty;
+              final tasksOnDay = _tasksForDate(d);
+              final hasPendingTask = tasksOnDay.any(
+                (t) => t is TaskModel && t.status.toLowerCase() != 'done',
+              );
+              final hasDoneOnly = !hasPendingTask && tasksOnDay.isNotEmpty;
 
               return Expanded(
                 child: InkWell(
@@ -416,14 +612,47 @@ class _SubjectTimetableViewState extends State {
                           ),
                         ),
                         const SizedBox(height: 4),
-                        Container(
-                          width: 5,
-                          height: 5,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: hasClass
-                                ? (isSelected ? Colors.white : Colors.blue)
-                                : Colors.transparent,
+                        SizedBox(
+                          height: 6,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (hasClass)
+                                Container(
+                                  width: 5,
+                                  height: 5,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: isSelected
+                                        ? Colors.white
+                                        : Colors.blue,
+                                  ),
+                                ),
+                              if (hasClass && (hasPendingTask || hasDoneOnly))
+                                const SizedBox(width: 3),
+                              if (hasPendingTask)
+                                Container(
+                                  width: 5,
+                                  height: 5,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: isSelected
+                                        ? Colors.amberAccent
+                                        : Colors.deepOrange,
+                                  ),
+                                )
+                              else if (hasDoneOnly)
+                                Container(
+                                  width: 5,
+                                  height: 5,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: isSelected
+                                        ? Colors.white54
+                                        : Colors.grey,
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       ],
@@ -436,26 +665,81 @@ class _SubjectTimetableViewState extends State {
         ),
         const Divider(height: 1),
         Expanded(
-          child: entries.isEmpty
+          child: (entries.isEmpty && dayTasks.isEmpty)
               ? const Center(
                   child: Padding(
                     padding: EdgeInsets.all(24),
                     child: Text(
-                      'Không có lịch học trong ngày này.',
+                      'Không có lịch học hoặc công việc trong ngày này.',
                       style: TextStyle(color: Colors.grey),
                     ),
                   ),
                 )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
-                  itemCount: entries.length,
-                  itemBuilder: (context, i) {
-                    final entry = entries[i];
-                    if (entry is! _TimetableEntry) {
-                      return const SizedBox.shrink();
-                    }
-                    return _buildSessionTile(entry);
-                  },
+              : ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 88),
+                  children: [
+                    if (pendingCount > 0)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.amber.shade200),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.notifications_active_outlined,
+                              size: 18,
+                              color: Colors.deepOrange,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Ngày ${_fmtDate(_selectedDate)} có $pendingCount công việc cần thực hiện.',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.orange.shade900,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (entries.isNotEmpty) ...[
+                      _buildSectionHeader(
+                        Icons.menu_book_outlined,
+                        'Lịch học (${entries.length})',
+                        Colors.blue.shade800,
+                      ),
+                      ...entries.map((raw) {
+                        if (raw is! _TimetableEntry) {
+                          return const SizedBox.shrink();
+                        }
+                        return _buildSessionTile(raw);
+                      }),
+                    ],
+                    if (dayTasks.isNotEmpty) ...[
+                      _buildSectionHeader(
+                        Icons.checklist,
+                        'Công việc đến hạn (${dayTasks.length})',
+                        pendingCount > 0
+                            ? Colors.deepOrange
+                            : Colors.grey.shade700,
+                      ),
+                      ...dayTasks.map((raw) {
+                        if (raw is! TaskModel) {
+                          return const SizedBox.shrink();
+                        }
+                        return _buildTaskTile(raw);
+                      }),
+                    ],
+                  ],
                 ),
         ),
       ],
@@ -473,6 +757,17 @@ class _SubjectTimetableViewState extends State {
         final d = DateTime(start.year, start.month, start.day + i);
         final isToday = _sameDay(d, today);
         final entries = _entriesForDate(d);
+        final dayTasks = _tasksForDate(d);
+        final hasPendingTask = dayTasks.any(
+          (t) => t is TaskModel && t.status.toLowerCase() != 'done',
+        );
+
+        final countParts = [
+          if (entries.isNotEmpty) '${entries.length} buổi',
+          if (dayTasks.isNotEmpty) '${dayTasks.length} việc',
+        ];
+        final summaryLabel =
+            countParts.isEmpty ? 'Trống' : countParts.join(' · ');
 
         return Card(
           elevation: 0,
@@ -480,7 +775,11 @@ class _SubjectTimetableViewState extends State {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
             side: BorderSide(
-              color: isToday ? Colors.blue.shade300 : Colors.grey.shade300,
+              color: isToday
+                  ? Colors.blue.shade300
+                  : (hasPendingTask
+                      ? Colors.orange.shade200
+                      : Colors.grey.shade300),
             ),
           ),
           child: Padding(
@@ -510,12 +809,14 @@ class _SubjectTimetableViewState extends State {
                           ),
                         ),
                         Text(
-                          entries.isEmpty
-                              ? 'Trống'
-                              : '${entries.length} buổi',
+                          summaryLabel,
                           style: TextStyle(
                             fontSize: 12,
-                            color: entries.isEmpty ? Colors.grey : Colors.blue,
+                            color: hasPendingTask
+                                ? Colors.deepOrange
+                                : (entries.isNotEmpty
+                                    ? Colors.blue
+                                    : Colors.grey),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -529,13 +830,19 @@ class _SubjectTimetableViewState extends State {
                     ),
                   ),
                 ),
-                if (entries.isNotEmpty) ...[
+                if (entries.isNotEmpty || dayTasks.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   ...entries.map((raw) {
                     if (raw is! _TimetableEntry) {
                       return const SizedBox.shrink();
                     }
                     return _buildSessionTile(raw, compact: true);
+                  }),
+                  ...dayTasks.map((raw) {
+                    if (raw is! TaskModel) {
+                      return const SizedBox.shrink();
+                    }
+                    return _buildTaskTile(raw, compact: true);
                   }),
                 ],
               ],
